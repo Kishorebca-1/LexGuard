@@ -1,3 +1,3 @@
 # LexGuard
 
-Project files will be added here.
+This is contract analizer project
