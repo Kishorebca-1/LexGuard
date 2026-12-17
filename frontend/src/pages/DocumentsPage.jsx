@@ -16,7 +16,7 @@ const CATEGORIES = [
 export default function DocumentsPage() {
   const navigate = useNavigate();
   const [docs, setDocs] = useState([]);
-  const [file, setFile] = useState(null);
+  const [files, setFiles] = useState([]);
   const [category, setCategory] = useState(CATEGORIES[0]);
   const [jurisdiction, setJurisdiction] = useState('India');
   const [uploading, setUploading] = useState(false);
@@ -38,12 +38,14 @@ export default function DocumentsPage() {
 
   const handleUpload = async (e) => {
     e.preventDefault();
-    if (!file) return;
+    if (!files || files.length === 0) return;
     setError('');
     setUploading(true);
     try {
       const formData = new FormData();
-      formData.append('file', file);
+      for (const f of files) {
+        formData.append('files', f);
+      }
       formData.append('category', category);
       if (jurisdiction.trim()) formData.append('jurisdiction', jurisdiction.trim());
 
@@ -51,7 +53,7 @@ export default function DocumentsPage() {
         method: 'POST',
         body: formData,
       });
-      setFile(null);
+      setFiles([]);
       await loadDocs();
     } catch (err) {
       setError(err.message);
@@ -90,7 +92,7 @@ export default function DocumentsPage() {
     <div className="p-8 max-w-6xl mx-auto">
       <h1 className="text-2xl font-bold text-white mb-2">My Documents</h1>
       <p className="text-sm text-slate-400 mb-6">
-        Upload PDF or DOCX contracts to extract clauses and run AI red-flag analysis.
+        Upload PDF, DOCX, JPG, or PNG contracts to extract clauses and run AI red-flag analysis.
       </p>
 
       {error && (
@@ -105,15 +107,33 @@ export default function DocumentsPage() {
       >
         <div>
           <label className="block text-xs font-medium text-slate-400 mb-1.5">
-            Contract File (PDF / DOCX)
+            Contract File (PDF / DOCX / JPG / PNG)
           </label>
           <input
             type="file"
-            accept=".pdf,.docx"
-            required
-            onChange={(e) => setFile(e.target.files?.[0] || null)}
+            accept=".pdf,.docx,.jpg,.jpeg,.png"
+            multiple
+            onChange={(e) => {
+              const picked = Array.from(e.target.files || []);
+              if (picked.length > 0) {
+                setFiles((prev) => [...prev, ...picked]);
+              }
+              e.target.value = '';
+            }}
             className="w-full text-sm text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700"
           />
+          {files.length > 0 && (
+            <div className="mt-2 flex items-center justify-between text-xs text-indigo-300">
+              <span>{files.length} file(s) selected</span>
+              <button
+                type="button"
+                onClick={() => setFiles([])}
+                className="text-slate-400 hover:text-white underline cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
         </div>
 
         <div>
@@ -146,7 +166,7 @@ export default function DocumentsPage() {
 
         <button
           type="submit"
-          disabled={uploading || !file}
+          disabled={uploading || files.length === 0}
           className="flex items-center justify-center gap-2 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg text-sm font-medium transition-colors cursor-pointer"
         >
           {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}

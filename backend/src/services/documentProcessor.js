@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import mammoth from 'mammoth';
 import pdfParse from 'pdf-parse';
+import { createWorker } from 'tesseract.js';
+import { pdf as pdfToImg } from 'pdf-to-img';
 
 const CLAUSE_CATEGORIES = [
   { name: 'Payment', keywords: ['payment', 'fee', 'fees', 'invoice', 'compensation', 'salary', 'remuneration', 'billing', 'charge'] },
@@ -19,7 +21,7 @@ const CLAUSE_CATEGORIES = [
 ];
 
 /**
- * Validate file magic bytes for PDF (%PDF) and DOCX (PK\x03\x04 ZIP header).
+ * Validate file magic bytes for PDF, DOCX, JPG/JPEG, and PNG.
  */
 export function validateFileSignature(buffer, ext) {
   if (!buffer || buffer.length < 4) return false;
@@ -29,20 +31,55 @@ export function validateFileSignature(buffer, ext) {
   if (ext === '.docx') {
     return buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04;
   }
+  if (ext === '.jpg' || ext === '.jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (ext === '.png') {
+    return buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  }
   return false;
 }
 
 /**
- * Extract readable text from PDF or DOCX.
+ * Extract readable text from PDF, DOCX, JPG, or PNG.
  */
 export async function extractDocumentText(filePath, fileType) {
   const buffer = fs.readFileSync(filePath);
   if (fileType === 'PDF') {
     const data = await pdfParse(buffer);
-    const text = (data.text || '').trim();
+    let text = (data.text || '').trim();
+    const pageCount = data.numpages || 1;
+
+    // Fallback to Gemini Vision (if configured) or local OCR for scanned/image-based PDFs
+    if (text.length < 20) {
+      if ((process.env.AI_PROVIDER || '').toLowerCase() === 'gemini' && process.env.GEMINI_API_KEY) {
+        try {
+          text = await extractTextWithGeminiVision(filePath, 'application/pdf');
+        } catch (geminiErr) {
+          console.error('Gemini Vision PDF OCR error:', geminiErr.message);
+        }
+      }
+      if (text.length < 20) {
+        const worker = await createWorker('eng');
+        try {
+          const pageTexts = [];
+          const document = await pdfToImg(filePath, { scale: 2 });
+          for await (const imageBuffer of document) {
+            const { data: ocrData } = await worker.recognize(imageBuffer, { rotateAuto: true });
+            if (ocrData?.text) pageTexts.push(ocrData.text.trim());
+          }
+          text = pageTexts.join('\n\n').trim();
+        } catch (ocrErr) {
+          console.error('Scanned PDF OCR error:', ocrErr);
+        } finally {
+          await worker.terminate();
+        }
+      }
+    }
+
     return {
       text,
-      pageCount: data.numpages || 1,
+      pageCount,
     };
   }
 
@@ -56,7 +93,72 @@ export async function extractDocumentText(filePath, fileType) {
     };
   }
 
+  if (fileType === 'JPG' || fileType === 'PNG') {
+    if ((process.env.AI_PROVIDER || '').toLowerCase() === 'gemini' && process.env.GEMINI_API_KEY) {
+      try {
+        const mimeType = fileType === 'PNG' ? 'image/png' : 'image/jpeg';
+        const visionText = await extractTextWithGeminiVision(filePath, mimeType);
+        if (visionText.length >= 20) {
+          return { text: visionText, pageCount: 1 };
+        }
+      } catch (geminiErr) {
+        console.error('Gemini Vision image OCR error:', geminiErr.message);
+      }
+    }
+    const worker = await createWorker('eng');
+    try {
+      const { data } = await worker.recognize(filePath, { rotateAuto: true });
+      return {
+        text: (data.text || '').trim(),
+        pageCount: 1,
+      };
+    } finally {
+      await worker.terminate();
+    }
+  }
+
   throw new Error(`Unsupported file type: ${fileType}`);
+}
+
+/**
+ * Extract text from a scanned PDF or image using Gemini Vision when configured.
+ */
+async function extractTextWithGeminiVision(filePath, mimeType) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return '';
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const base64Data = fs.readFileSync(filePath).toString('base64');
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: 'Transcribe all contract text from this document accurately in reading order, preserving clause numbers and headings. Return only the extracted text.',
+            },
+            {
+              inlineData: {
+                mimeType,
+                data: base64Data,
+              },
+            },
+          ],
+        },
+      ],
+      generationConfig: { temperature: 0 },
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Gemini Vision OCR failed: ${res.status}`);
+  }
+  const data = await res.json();
+  return (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
 }
 
 /**

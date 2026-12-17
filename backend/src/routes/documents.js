@@ -16,7 +16,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOADS_DIR = path.resolve(__dirname, '../../uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-const MAX_FILE_SIZE_MB = Number(process.env.MAX_FILE_SIZE_MB || 10);
+const MAX_FILE_SIZE_MB = Number(process.env.MAX_FILE_SIZE_MB || 50);
 const MAX_PAGE_LIMIT = Number(process.env.MAX_PAGE_LIMIT || 100);
 
 const storage = multer.diskStorage({
@@ -27,13 +27,14 @@ const storage = multer.diskStorage({
   },
 });
 
+const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', '.jpg', '.jpeg', '.png']);
+
 const upload = multer({
   storage,
-  limits: { fileSize: MAX_FILE_SIZE_MB * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (ext !== '.pdf' && ext !== '.docx') {
-      return cb(new Error('Unsupported file format. Only PDF and DOCX files are allowed.'));
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      return cb(new Error('Unsupported file format. Only PDF, DOCX, JPG, and PNG files are allowed.'));
     }
     return cb(null, true);
   },
@@ -43,7 +44,7 @@ const router = express.Router();
 router.use(authenticate);
 
 router.post('/upload', (req, res, next) => {
-  upload.single('file')(req, res, (err) => {
+  upload.array('files', 20)(req, res, (err) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({ error: `File exceeds maximum size limit of ${MAX_FILE_SIZE_MB}MB.` });
@@ -56,42 +57,79 @@ router.post('/upload', (req, res, next) => {
     return next();
   });
 }, async (req, res, next) => {
-  const file = req.file;
-  if (!file) {
+  const files = req.files && req.files.length > 0 ? req.files : req.file ? [req.file] : [];
+  if (files.length === 0) {
     return res.status(400).json({ error: 'No document file provided.' });
   }
 
-  const ext = path.extname(file.originalname).toLowerCase();
-  const fileType = ext === '.pdf' ? 'PDF' : 'DOCX';
+  const cleanupFiles = () => {
+    for (const f of files) {
+      if (f.path && fs.existsSync(f.path)) fs.unlinkSync(f.path);
+    }
+  };
+
   const category = req.body.category || 'General Business Agreements';
   const jurisdiction = req.body.jurisdiction || null;
 
   try {
-    const buffer = fs.readFileSync(file.path);
-    if (!validateFileSignature(buffer, ext)) {
-      fs.unlinkSync(file.path);
-      return res.status(400).json({ error: `Invalid ${fileType} file signature. File may be corrupted or spoofed.` });
+    let combinedText = '';
+    let totalPages = 0;
+    let totalSize = 0;
+
+    for (const file of files) {
+      const ext = path.extname(file.originalname).toLowerCase();
+      const fileType =
+        ext === '.pdf' ? 'PDF' : ext === '.docx' ? 'DOCX' : ext === '.png' ? 'PNG' : 'JPG';
+
+      const buffer = fs.readFileSync(file.path);
+      if (!validateFileSignature(buffer, ext)) {
+        cleanupFiles();
+        return res.status(400).json({ error: `Invalid ${fileType} file signature for ${file.originalname}.` });
+      }
+
+      let extracted;
+      try {
+        extracted = await extractDocumentText(file.path, fileType);
+      } catch {
+        cleanupFiles();
+        return res.status(400).json({ error: `Failed to extract text from ${file.originalname}.` });
+      }
+
+      if (extracted.text) {
+        combinedText += (combinedText ? '\n\n' : '') + extracted.text;
+      }
+      totalPages += extracted.pageCount || 1;
+      totalSize += file.size;
     }
 
-    let extracted;
-    try {
-      extracted = await extractDocumentText(file.path, fileType);
-    } catch {
-      fs.unlinkSync(file.path);
-      return res.status(400).json({ error: `Failed to extract text from ${fileType}. The file may be corrupted or password-protected.` });
+    if (!combinedText || combinedText.length < 20) {
+      cleanupFiles();
+      return res.status(400).json({ error: 'Document appears empty or unreadable. Please ensure the text is clear and legible.' });
     }
 
-    if (!extracted.text || extracted.text.length < 20) {
-      fs.unlinkSync(file.path);
-      return res.status(400).json({ error: 'Document appears empty or unreadable (scanned PDFs without selectable text are not supported in MVP).' });
-    }
-
-    if (extracted.pageCount > MAX_PAGE_LIMIT) {
-      fs.unlinkSync(file.path);
+    if (totalPages > MAX_PAGE_LIMIT) {
+      cleanupFiles();
       return res.status(400).json({ error: `Document exceeds maximum page limit of ${MAX_PAGE_LIMIT} pages.` });
     }
 
-    const clauses = segmentClauses(extracted.text, extracted.pageCount);
+    const primaryFile = files[0];
+    const primaryExt = path.extname(primaryFile.originalname).toLowerCase();
+    const primaryType =
+      files.length > 1
+        ? 'IMAGES'
+        : primaryExt === '.pdf'
+          ? 'PDF'
+          : primaryExt === '.docx'
+            ? 'DOCX'
+            : primaryExt === '.png'
+              ? 'PNG'
+              : 'JPG';
+    const displayName =
+      files.length > 1
+        ? `${primaryFile.originalname} (+${files.length - 1} more)`
+        : primaryFile.originalname;
+
+    const clauses = segmentClauses(combinedText, totalPages);
     const client = await getClient();
     try {
       await client.query('BEGIN');
@@ -101,14 +139,14 @@ router.post('/upload', (req, res, next) => {
          RETURNING id, user_id, filename, file_type, file_size, category, jurisdiction, processing_status, page_count, created_at`,
         [
           req.user.id,
-          file.originalname,
-          fileType,
-          file.size,
-          file.path,
+          displayName,
+          primaryType,
+          totalSize,
+          primaryFile.path,
           category,
           jurisdiction,
-          extracted.text,
-          extracted.pageCount,
+          combinedText,
+          totalPages,
         ]
       );
       const doc = docRes.rows[0];

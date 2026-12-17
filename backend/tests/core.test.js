@@ -7,11 +7,13 @@ import {
 } from '../src/services/documentProcessor.js';
 import { calculateRiskScore, analyzeDocumentClauses } from '../src/services/aiService.js';
 
-test('validateFileSignature validates PDF and DOCX magic bytes', () => {
+test('validateFileSignature validates PDF, DOCX, JPG, and PNG magic bytes', () => {
   assert.equal(validateFileSignature(Buffer.from('%PDF-1.4'), '.pdf'), true);
   assert.equal(validateFileSignature(Buffer.from('NOTPDF'), '.pdf'), false);
   assert.equal(validateFileSignature(Buffer.from([0x50, 0x4b, 0x03, 0x04]), '.docx'), true);
   assert.equal(validateFileSignature(Buffer.from([0x00, 0x00, 0x00, 0x00]), '.docx'), false);
+  assert.equal(validateFileSignature(Buffer.from([0xff, 0xd8, 0xff, 0xe0]), '.jpg'), true);
+  assert.equal(validateFileSignature(Buffer.from([0x89, 0x50, 0x4e, 0x47]), '.png'), true);
 });
 
 test('segmentClauses extracts numbered clauses and classifies categories', () => {
@@ -35,6 +37,23 @@ test('calculateRiskScore computes score and overall_risk', () => {
   ]);
   assert.equal(res.overall_risk, 'Elevated');
   assert.ok(res.risk_score > 0);
+
+  const emptyRes = calculateRiskScore([]);
+  assert.equal(emptyRes.overall_risk, 'Low');
+  assert.equal(emptyRes.risk_score, 0);
+
+  const highRes = calculateRiskScore([
+    { risk_level: 'High Risk' },
+    { risk_level: 'High Risk' },
+  ]);
+  assert.equal(highRes.overall_risk, 'High');
+});
+
+test('classifyClauseCategory detects IP, Liability, and Non-Compete clauses', () => {
+  assert.equal(classifyClauseCategory('All intellectual property rights shall transfer.'), 'Intellectual Property');
+  assert.equal(classifyClauseCategory('Limitation of liability and consequential damages.'), 'Liability');
+  assert.equal(classifyClauseCategory('Employee agrees to a 24-month non-compete covenant.'), 'Non-Compete');
+  assert.equal(classifyClauseCategory('Miscellaneous boilerplate text.'), 'Other');
 });
 
 test('analyzeDocumentClauses runs in mock mode with Contract Intelligence', async () => {

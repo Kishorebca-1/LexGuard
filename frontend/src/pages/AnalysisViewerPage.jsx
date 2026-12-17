@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Download, Copy, Check, Sparkles, AlertTriangle, Info } from 'lucide-react';
+import { Download, Copy, Check, Sparkles, AlertTriangle, Info, Search } from 'lucide-react';
 import { apiRequest } from '../api/client';
 
 const RISK_STYLES = {
@@ -16,6 +16,8 @@ export default function AnalysisViewerPage() {
   const [findings, setFindings] = useState([]);
   const [selectedFinding, setSelectedFinding] = useState(null);
   const [activeTab, setActiveTab] = useState('clause'); // 'clause' | 'intelligence'
+  const [riskFilter, setRiskFilter] = useState('All');
+  const [searchQuery, setSearchQuery] = useState('');
   const [copiedField, setCopiedField] = useState('');
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
@@ -68,6 +70,17 @@ export default function AnalysisViewerPage() {
     ? analysis.cross_clause_findings
     : [];
 
+  const filteredFindings = findings.filter((f) => {
+    const matchesRisk = riskFilter === 'All' || f.risk_level === riskFilter;
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      f.clause_text?.toLowerCase().includes(q) ||
+      f.clause_number?.toLowerCase().includes(q) ||
+      f.clause_category?.toLowerCase().includes(q);
+    return matchesRisk && matchesSearch;
+  });
+
   return (
     <div className="h-screen flex flex-col bg-slate-950">
       <header className="px-6 py-4 border-b border-slate-800 bg-slate-900/60 flex flex-wrap items-center justify-between gap-4">
@@ -101,42 +114,76 @@ export default function AnalysisViewerPage() {
       <div className="flex-1 grid lg:grid-cols-2 overflow-hidden">
         {/* Left Panel: Extracted Clauses */}
         <div className="border-r border-slate-800 overflow-y-auto p-6 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-wider mb-3">
-            Original Clauses ({findings.length})
-          </h2>
-          {findings.map((f) => {
-            const isSelected = selectedFinding?.id === f.id;
-            return (
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-wider">
+              Original Clauses ({filteredFindings.length}/{findings.length})
+            </h2>
+          </div>
+
+          <div className="relative mb-2">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search clauses by keyword or section..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 pb-2">
+            {['All', 'High Risk', 'Caution', 'Needs Review', 'Safe'].map((level) => (
               <button
-                key={f.id}
-                onClick={() => {
-                  setSelectedFinding(f);
-                  setActiveTab('clause');
-                }}
-                className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer ${
-                  isSelected
-                    ? 'bg-slate-900 border-indigo-500 ring-1 ring-indigo-500/40'
-                    : 'bg-slate-900/40 border-slate-800 hover:border-slate-700'
+                key={level}
+                onClick={() => setRiskFilter(level)}
+                className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                  riskFilter === level
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-xs font-semibold text-slate-300">
-                    {f.clause_number} • {f.clause_category} (p.{f.page_number})
-                  </span>
-                  <span
-                    className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${
-                      RISK_STYLES[f.risk_level] || RISK_STYLES['Needs Review']
-                    }`}
-                  >
-                    {f.risk_level}
-                  </span>
-                </div>
-                <p className="text-sm text-slate-300 line-clamp-3 leading-relaxed">
-                  {f.clause_text}
-                </p>
+                {level}
               </button>
-            );
-          })}
+            ))}
+          </div>
+
+          {filteredFindings.length === 0 ? (
+            <p className="text-sm text-slate-400 py-4">No clauses match your filter.</p>
+          ) : (
+            filteredFindings.map((f) => {
+              const isSelected = selectedFinding?.id === f.id;
+              return (
+                <button
+                  key={f.id}
+                  onClick={() => {
+                    setSelectedFinding(f);
+                    setActiveTab('clause');
+                  }}
+                  className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-slate-900 border-indigo-500 ring-1 ring-indigo-500/40'
+                      : 'bg-slate-900/40 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-semibold text-slate-300">
+                      {f.clause_number} • {f.clause_category} (p.{f.page_number})
+                    </span>
+                    <span
+                      className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${
+                        RISK_STYLES[f.risk_level] || RISK_STYLES['Needs Review']
+                      }`}
+                    >
+                      {f.risk_level}
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-300 line-clamp-3 leading-relaxed">
+                    {f.clause_text}
+                  </p>
+                </button>
+              );
+            })
+          )}
         </div>
 
         {/* Right Panel: Analysis & Contract Intelligence */}
@@ -195,6 +242,21 @@ export default function AnalysisViewerPage() {
                     Potential Impact
                   </div>
                   <p className="text-sm text-slate-200">{selectedFinding.potential_impact}</p>
+                </div>
+              )}
+
+              {selectedFinding.suggested_action && (
+                <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800">
+                  <div className="text-xs font-semibold text-slate-400 uppercase mb-1.5">
+                    Suggested Action
+                  </div>
+                  <p className="text-sm text-slate-200">{selectedFinding.suggested_action}</p>
+                </div>
+              )}
+
+              {selectedFinding.uncertainty && (
+                <div className="text-xs text-slate-400 italic">
+                  Confidence / Uncertainty: {selectedFinding.uncertainty}
                 </div>
               )}
 
