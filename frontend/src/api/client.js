@@ -33,7 +33,16 @@ export async function apiRequest(path, options = {}) {
     return res;
   }
 
-  const data = await res.json().catch(() => ({}));
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    if (res.ok) {
+      throw new Error('The API returned an invalid response. Check VITE_API_URL and ensure the backend is running.');
+    }
+    data = {};
+  }
+
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }

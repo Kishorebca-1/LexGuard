@@ -24,6 +24,9 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
+    if (!data?.token || !data?.user) {
+      throw new Error('The API did not return a valid login session. Check VITE_API_URL and the backend deployment.');
+    }
     setToken(data.token);
     setUser(data.user);
     return data.user;
@@ -34,6 +37,9 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: JSON.stringify({ name, email, password }),
     });
+    if (!data?.token || !data?.user) {
+      throw new Error('The API did not return a valid account session. Check VITE_API_URL and the backend deployment.');
+    }
     setToken(data.token);
     setUser(data.user);
     return data.user;
